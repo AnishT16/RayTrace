@@ -1,4 +1,5 @@
 """Dedicated VM firewall: agent egress cannot reach private networks or VM services."""
+import ipaddress
 import os
 import subprocess
 from pathlib import Path
@@ -6,6 +7,8 @@ from pathlib import Path
 # Lima's user-mode network provides DNS at this address, and the Mac's model
 # bridge behind it.
 LIMA_HOST = '192.168.5.2'
+LIMA_SUBNET = ipaddress.IPv4Network('192.168.5.0/24')
+HOST_RESOLV = (Path('/run/systemd/resolve/resolv.conf'), Path('/etc/resolv.conf'))
 # Elsewhere the sandbox manager reaches this host over SSH and listens on the
 # sandbox network's own gateway (a reverse tunnel, see control_api.py)...
 GATEWAY = '172.30.60.1'
@@ -33,6 +36,28 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+def is_lima_address(address):
+    """Whether an address sits in Lima's user-mode network (host .2, QEMU DNS .3)."""
+    try:
+        return ipaddress.IPv4Address(address) in LIMA_SUBNET
+    except ValueError:
+        return False
+
+
+def lima_resolver():
+    """Lima's guest DNS server: 192.168.5.3 under QEMU user-mode networking, 192.168.5.2 under vz."""
+    for path in HOST_RESOLV:
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == 'nameserver' and is_lima_address(parts[1]):
+                return parts[1]
+    return LIMA_HOST
+
+
 def resolver():
     """The resolver the host's forwarder sends sandboxes' lookups on to."""
     # RAYTACE_DNS is set once at setup (sudo drops it on later runs from
@@ -42,11 +67,15 @@ def resolver():
     if os.environ.get('RAYTACE_DNS'):
         return os.environ['RAYTACE_DNS']
     if UPSTREAM.exists():
-        return UPSTREAM.read_text().split()[0]
+        parts = UPSTREAM.read_text().split()
+        if parts:
+            return lima_resolver() if is_lima_address(parts[0]) else parts[0]
     # A host set up before the forwarder: its sandboxes asked the resolver themselves.
-    if RESOLV.exists() and RESOLV.read_text().split()[1] != GATEWAY:
-        return RESOLV.read_text().split()[1]
-    return LIMA_HOST
+    if RESOLV.exists():
+        parts = RESOLV.read_text().split()
+        if len(parts) >= 2 and parts[1] != GATEWAY:
+            return lima_resolver() if is_lima_address(parts[1]) else parts[1]
+    return lima_resolver()
 
 
 def private_bridge():
@@ -109,7 +138,7 @@ if __name__ == '__main__':
         address, port = bridge.rsplit(':', 1)
         rule('DOCKER-USER', '-i', 'br-raytace', '-d', address, '-p', 'tcp', '--dport', port, '-j', 'ACCEPT')
         direct = bridge
-    elif dns == LIMA_HOST:
+    elif is_lima_address(dns):
         rule('DOCKER-USER', '-i', 'br-raytace', '-d', LIMA_HOST,
              '-p', 'tcp', '--dport', '8799', '-j', 'ACCEPT')
         direct = f'{LIMA_HOST}:8799'

@@ -787,5 +787,51 @@ class BridgeFrontTests(unittest.TestCase):
             self.assertIsNone(network.front_port())
 
 
+
+class ResolverTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        root = Path(self.folder.name)
+        self.upstream = root / 'upstream-dns'
+        self.resolv = root / 'resolv.conf'
+        self.systemd_resolv = root / 'systemd-resolv.conf'
+        self.etc_resolv = root / 'etc-resolv.conf'
+        for attr, value in (
+            ('UPSTREAM', self.upstream),
+            ('RESOLV', self.resolv),
+            ('HOST_RESOLV', (self.systemd_resolv, self.etc_resolv)),
+        ):
+            patch = mock.patch.object(network, attr, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        env_patch = mock.patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        os.environ.pop('RAYTACE_DNS', None)
+
+    def test_detects_qemu_lima_resolver_from_systemd_resolv(self):
+        self.systemd_resolv.write_text('nameserver 192.168.5.3\nsearch .\n')
+        self.etc_resolv.write_text('nameserver 127.0.0.53\n')
+        self.assertEqual(network.resolver(), '192.168.5.3')
+        self.assertTrue(network.is_lima_address('192.168.5.3'))
+
+    def test_falls_back_to_lima_host_when_no_lima_nameserver_is_configured(self):
+        self.etc_resolv.write_text('nameserver 127.0.0.53\n')
+        self.assertEqual(network.resolver(), network.LIMA_HOST)
+
+    def test_refreshes_stale_lima_host_in_upstream_file(self):
+        self.upstream.write_text('192.168.5.2\n')
+        self.systemd_resolv.write_text('nameserver 192.168.5.3\n')
+        self.assertEqual(network.resolver(), '192.168.5.3')
+
+    def test_preserves_non_lima_upstream_and_env_override(self):
+        self.systemd_resolv.write_text('nameserver 192.168.5.3\n')
+        self.upstream.write_text('1.1.1.1\n')
+        self.assertEqual(network.resolver(), '1.1.1.1')
+        self.assertFalse(network.is_lima_address('1.1.1.1'))
+        os.environ['RAYTACE_DNS'] = '8.8.8.8'
+        self.assertEqual(network.resolver(), '8.8.8.8')
+
 if __name__ == '__main__':
     unittest.main()
