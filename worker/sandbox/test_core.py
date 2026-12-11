@@ -833,5 +833,10 @@ class ResolverTests(unittest.TestCase):
         os.environ['RAYTACE_DNS'] = '8.8.8.8'
         self.assertEqual(network.resolver(), '8.8.8.8')
 
+    def test_ignores_non_lima_subnet_address(self):
+        self.assertFalse(network.is_lima_address('192.168.5.1'))
+        self.assertTrue(network.is_lima_address('192.168.5.2'))
+        self.assertTrue(network.is_lima_address('192.168.5.3'))
+
 if __name__ == '__main__':
     unittest.main()

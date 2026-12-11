@@ -36,12 +36,10 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+LIMA_ADDRESSES = frozenset({'192.168.5.2', '192.168.5.3'})
+
 def is_lima_address(address):
-    """Whether an address sits in Lima's user-mode network (host .2, QEMU DNS .3)."""
-    try:
-        return ipaddress.IPv4Address(address) in LIMA_SUBNET
-    except ValueError:
-        return False
+    return address in LIMA_ADDRESSES
 
 
 def lima_resolver():
